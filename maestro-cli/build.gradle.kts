@@ -213,6 +213,10 @@ kotlin {
     jvmToolchain(17)
 }
 
+tasks.named<Test>("test") {
+    useJUnitPlatform()
+}
+
 tasks.named("compileKotlin", KotlinCompilationTask::class.java) {
     compilerOptions {
         freeCompilerArgs.addAll("-Xjdk-release=17")
