@@ -1157,6 +1157,27 @@ data class ToggleAirplaneModeCommand(
     }
 }
 
+data class OnDeviceCommand(
+    val deviceName: String,
+    val commands: List<MaestroCommand>,
+    override val label: String? = null,
+    override val optional: Boolean = false,
+) : CompositeCommand {
+
+    override val originalDescription: String
+        get() = "On device '$deviceName'"
+
+    override fun evaluateScripts(jsEngine: JsEngine): OnDeviceCommand {
+        return copy(
+            deviceName = deviceName.evaluateScripts(jsEngine),
+            label = label?.evaluateScripts(jsEngine),
+        )
+    }
+
+    override fun subCommands(): List<MaestroCommand> = commands
+    override fun config(): MaestroConfig? = null
+}
+
 internal fun tapOnDescription(isLongPress: Boolean?, repeat: TapRepeat?): String {
     return if (isLongPress == true) "Long press"
     else if (repeat != null) {
