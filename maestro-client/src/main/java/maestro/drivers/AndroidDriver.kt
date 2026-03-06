@@ -100,7 +100,7 @@ class AndroidDriver(
     override fun open() {
         allocateForwarder()
         installMaestroApks()
-        startInstrumentationSession(hostPort)
+        startInstrumentationSession(DEVICE_PORT)
 
         try {
             awaitLaunch()
@@ -110,7 +110,7 @@ class AndroidDriver(
         }
     }
 
-    private fun startInstrumentationSession(port: Int = 7001) {
+    private fun startInstrumentationSession(port: Int = DEVICE_PORT) {
         val startTime = System.currentTimeMillis()
         val apiLevel = getDeviceApiLevel()
 
@@ -151,7 +151,7 @@ class AndroidDriver(
 
         portForwarder = dadb.tcpForward(
             hostPort,
-            hostPort
+            DEVICE_PORT
         )
     }
 
@@ -1295,6 +1295,8 @@ class AndroidDriver(
 
 
     companion object {
+
+        const val DEVICE_PORT = 7001
 
         private const val SERVER_LAUNCH_TIMEOUT_MS = 15000L
         private const val MAESTRO_DRIVER_STARTUP_TIMEOUT = "MAESTRO_DRIVER_STARTUP_TIMEOUT"
