@@ -112,6 +112,10 @@ class DefaultFlowController : FlowController {
     override val isPaused: Boolean get() = _isPaused
 }
 
+fun interface DeviceLookup {
+    fun get(name: String): Maestro
+}
+
 /**
  * Orchestra translates high-level Maestro commands into method calls on the [Maestro] object.
  * It's the glue between the CLI and platform-specific [Driver]s (encapsulated in the [Maestro] object).
@@ -122,7 +126,7 @@ class DefaultFlowController : FlowController {
  *  - File systems. It should instead write to [Sink]s that it requests from the caller.
  */
 class Orchestra(
-    private val maestro: Maestro,
+    private var maestro: Maestro,
     private val screenshotsDir: Path? = null, // TODO(bartekpacia): Orchestra shouldn't interact with files directly.
     private val lookupTimeoutMs: Long = 17000L,
     private val optionalLookupTimeoutMs: Long = 7000L,
@@ -140,6 +144,7 @@ class Orchestra(
     private val apiKey: String? = null,
     private val AIPredictionEngine: AIPredictionEngine? = apiKey?.let { CloudAIPredictionEngine(it) },
     private val flowController: FlowController = DefaultFlowController(),
+    private val deviceLookup: DeviceLookup? = null,
 ) {
 
     private lateinit var jsEngine: JsEngine
@@ -379,6 +384,7 @@ class Orchestra(
             is SetAirplaneModeCommand -> setAirplaneMode(command)
             is ToggleAirplaneModeCommand -> toggleAirplaneMode()
             is RetryCommand -> retryCommand(command, config)
+            is OnDeviceCommand -> onDeviceCommand(command, config)
             else -> true
         }.also { mutating ->
             if (mutating) {
@@ -857,6 +863,22 @@ class Orchestra(
         }
 
         return false
+    }
+
+    private suspend fun onDeviceCommand(command: OnDeviceCommand, config: MaestroConfig?): Boolean {
+        val lookup = deviceLookup
+            ?: error("onDevice command requires a devices: block in the flow config and DeviceLookup to be configured")
+        val previousMaestro = maestro
+        return try {
+            maestro = lookup.get(command.deviceName)
+            executeCommands(
+                commands = command.commands,
+                config = config,
+                shouldReinitJsEngine = false,
+            )
+        } finally {
+            maestro = previousMaestro
+        }
     }
 
     private fun updateMetadata(rawCommand: MaestroCommand, metadata: CommandMetadata) {
