@@ -72,7 +72,8 @@ import java.io.File
 import java.nio.file.Path
 import java.time.LocalDate
 import java.util.concurrent.Callable
-import java.util.concurrent.ConcurrentHashMap
+import maestro.cli.util.PortAllocator
+import maestro.cli.runner.WorkQueue
 import kotlin.io.path.absolutePathString
 import kotlin.math.roundToInt
 import maestro.device.Platform
@@ -119,6 +120,12 @@ class TestCommand : Callable<Int> {
         description = ["Run all the tests across N connected devices"],
     )
     private var shardAll: Int? = null
+
+    @Option(
+        names = ["--driver-host-port"],
+        description = ["Port for driver-device communication. Useful when running multiple Maestro instances on the same machine."],
+    )
+    private var driverHostPort: Int? = null
 
     @Option(names = ["-c", "--continuous"])
     private var continuous: Boolean = false
@@ -230,7 +237,7 @@ class TestCommand : Callable<Int> {
     @CommandLine.Spec
     lateinit var commandSpec: CommandLine.Model.CommandSpec
 
-    private val usedPorts = ConcurrentHashMap<Int, Boolean>()
+    private val portAllocator = PortAllocator()
     private val logger = LoggerFactory.getLogger(TestCommand::class.java)
 
     internal fun executionPlanIncludesWebFlow(plan: ExecutionPlan): Boolean {
@@ -252,6 +259,10 @@ class TestCommand : Callable<Int> {
 
         if (shardSplit != null && shardAll != null) {
             throw CliError("Options --shard-split and --shard-all are mutually exclusive.")
+        }
+
+        if (driverHostPort != null && (shardSplit ?: shardAll ?: 1) > 1) {
+            throw CliError("--driver-host-port cannot be used with sharding. Each shard needs its own port.")
         }
 
         @Suppress("DEPRECATION")
@@ -409,7 +420,17 @@ class TestCommand : Callable<Int> {
                 "Will use $effectiveShards shards instead."
         if (shardAll == null && requestedShards > plan.flowsToRun.size) PrintUtils.warn(warning)
 
-        val chunkPlans = makeChunkPlans(plan, effectiveShards, onlySequenceFlows)
+        val workQueue: WorkQueue? = if (shardSplit != null && !onlySequenceFlows && effectiveShards > 1) {
+            WorkQueue(plan)
+        } else {
+            null
+        }
+
+        val chunkPlans = if (workQueue != null) {
+            (0 until effectiveShards).map { plan.copy(flowsToRun = emptyList()) }
+        } else {
+            makeChunkPlans(plan, effectiveShards, onlySequenceFlows)
+        }
 
         val flowCount = if (onlySequenceFlows) plan.sequence.flows.size else plan.flowsToRun.size
         val message = when {
@@ -439,6 +460,7 @@ class TestCommand : Callable<Int> {
                     chunkPlans = chunkPlans,
                     debugOutputPath = debugOutputPath,
                     testOutputDir = testOutputDir,
+                    workQueue = workQueue,
                 )
             }
         }.awaitAll()
@@ -466,77 +488,124 @@ class TestCommand : Callable<Int> {
         chunkPlans: List<ExecutionPlan>,
         debugOutputPath: Path,
         testOutputDir: Path?,
+        workQueue: WorkQueue? = null,
     ): Triple<Int?, Int?, TestExecutionSummary?> {
-        val driverHostPort = selectPort(effectiveShards)
+        val resolvedDriverHostPort = driverHostPort ?: portAllocator.allocate()
         val deviceId = deviceIds[shardIndex]
         val executionPlan = chunkPlans[shardIndex]
 
-        logger.info("[shard ${shardIndex + 1}] Selected device $deviceId using port $driverHostPort with execution plan $executionPlan")
+        logger.info("[shard ${shardIndex + 1}] Selected device $deviceId using port $resolvedDriverHostPort with execution plan $executionPlan")
 
-        return MaestroSessionManager.newSession(
-            host = parent?.host,
-            port = parent?.port,
-            teamId = appleTeamId,
-            driverHostPort = driverHostPort,
-            deviceId = deviceId,
-            platform = platform ?: parent?.platform,
-            isHeadless = headless,
-            screenSize = screenSize,
-            reinstallDriver = reinstallDriver,
-            executionPlan = executionPlan
-        ) { session ->
-            val maestro = session.maestro
-            val device = session.device
+        try {
+            return MaestroSessionManager.newSession(
+                host = parent?.host,
+                port = parent?.port,
+                teamId = appleTeamId,
+                driverHostPort = resolvedDriverHostPort,
+                deviceId = deviceId,
+                platform = platform ?: parent?.platform,
+                isHeadless = headless,
+                screenSize = screenSize,
+                reinstallDriver = reinstallDriver,
+                executionPlan = executionPlan
+            ) { session ->
+                val maestro = session.maestro
+                val device = session.device
 
-            val isReplicatingSingleFile = shardAll != null && effectiveShards > 1 && flowFiles.isSingleFile
-            val isMultipleFiles = flowFiles.isSingleFile.not()
-            val isAskingForReport = format != ReportFormat.NOOP
-            if (isMultipleFiles || isAskingForReport || isReplicatingSingleFile) {
-                if (continuous) {
-                    throw CommandLine.ParameterException(
-                        commandSpec.commandLine(),
-                        "Continuous mode is not supported when running multiple flows. (${flowFiles.joinToString(", ")})",
-                    )
-                }
-                runBlocking {
-                    runMultipleFlows(
-                        maestro,
-                        device,
-                        chunkPlans,
-                        shardIndex,
-                        debugOutputPath,
-                        testOutputDir,
-                        deviceId,
-                    )
-                }
-            } else {
-                val flowFile = flowFiles.first()
-                if (continuous) {
-                    if (!flattenDebugOutput) {
-                        TestDebugReporter.deleteOldFiles()
-                    }
-                    TestRunner.runContinuous(
-                        maestro,
-                        device,
-                        flowFile,
-                        env,
-                        analyze,
-                        authToken,
-                        testOutputDir,
-                        deviceId,
-                    )
+                if (workQueue != null) {
+                    runWorkQueueFlows(maestro, device, workQueue, shardIndex, debugOutputPath, testOutputDir, deviceId)
                 } else {
-                    runSingleFlow(maestro, device, flowFile, debugOutputPath, testOutputDir, deviceId)
+                    val isReplicatingSingleFile = shardAll != null && effectiveShards > 1 && flowFiles.isSingleFile
+                    val isMultipleFiles = flowFiles.isSingleFile.not()
+                    val isAskingForReport = format != ReportFormat.NOOP
+                    if (isMultipleFiles || isAskingForReport || isReplicatingSingleFile) {
+                        if (continuous) {
+                            throw CommandLine.ParameterException(
+                                commandSpec.commandLine(),
+                                "Continuous mode is not supported when running multiple flows. (${flowFiles.joinToString(", ")})",
+                            )
+                        }
+                        runBlocking {
+                            runMultipleFlows(
+                                maestro,
+                                device,
+                                chunkPlans,
+                                shardIndex,
+                                debugOutputPath,
+                                testOutputDir,
+                                deviceId,
+                            )
+                        }
+                    } else {
+                        val flowFile = flowFiles.first()
+                        if (continuous) {
+                            if (!flattenDebugOutput) {
+                                TestDebugReporter.deleteOldFiles()
+                            }
+                            TestRunner.runContinuous(
+                                maestro,
+                                device,
+                                flowFile,
+                                env,
+                                analyze,
+                                authToken,
+                                testOutputDir,
+                                deviceId,
+                            )
+                        } else {
+                            runSingleFlow(maestro, device, flowFile, debugOutputPath, testOutputDir, deviceId)
+                        }
+                    }
                 }
+            }
+        } finally {
+            if (driverHostPort == null) {
+                portAllocator.release(resolvedDriverHostPort)
             }
         }
     }
 
-    private fun selectPort(effectiveShards: Int): Int =
-        if (effectiveShards == 1) 7001
-        else (7001..7128).shuffled().find { port ->
-            usedPorts.putIfAbsent(port, true) == null
-        } ?: error("No available ports found")
+    private fun runWorkQueueFlows(
+        maestro: Maestro,
+        device: Device?,
+        workQueue: WorkQueue,
+        shardIndex: Int,
+        debugOutputPath: Path,
+        testOutputDir: Path?,
+        deviceId: String?,
+    ): Triple<Int?, Int?, TestExecutionSummary?> {
+        var totalPassed = 0
+        var totalTests = 0
+        val summaries = mutableListOf<TestExecutionSummary>()
+
+        while (true) {
+            val plan = workQueue.next() ?: break
+            val result = runBlocking {
+                runMultipleFlows(
+                    maestro = maestro,
+                    device = device,
+                    chunkPlans = listOf(plan),
+                    shardIndex = 0,
+                    debugOutputPath = debugOutputPath,
+                    testOutputDir = testOutputDir,
+                    deviceId = deviceId,
+                )
+            }
+            totalPassed += result.first ?: 0
+            totalTests += result.second ?: 0
+            result.third?.let { summaries.add(it) }
+        }
+
+        val merged = summaries.reduceOrNull { acc, s ->
+            TestExecutionSummary(
+                passed = acc.passed && s.passed,
+                suites = acc.suites + s.suites,
+                passedCount = (acc.passedCount ?: 0) + (s.passedCount ?: 0),
+                totalTests = (acc.totalTests ?: 0) + (s.totalTests ?: 0),
+            )
+        }
+        return Triple(totalPassed, totalTests, merged)
+    }
 
     private fun runSingleFlow(
         maestro: Maestro,
