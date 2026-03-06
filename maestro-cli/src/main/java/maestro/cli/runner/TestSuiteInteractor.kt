@@ -17,6 +17,7 @@ import maestro.cli.util.TimeUtils
 import maestro.cli.view.ErrorViewUtils
 import maestro.cli.view.TestSuiteStatusView
 import maestro.cli.view.TestSuiteStatusView.TestSuiteViewModel
+import maestro.orchestra.DeviceLookup
 import maestro.orchestra.Orchestra
 import maestro.orchestra.util.Env.withEnv
 import maestro.orchestra.workspace.WorkspaceExecutionPlanner
@@ -44,6 +45,7 @@ class TestSuiteInteractor(
     private val reporter: TestSuiteReporter,
     private val shardIndex: Int? = null,
     private val captureSteps: Boolean = false,
+    private val deviceLookup: DeviceLookup? = null,
 ) {
 
     private val logger = LoggerFactory.getLogger(TestSuiteInteractor::class.java)
@@ -237,7 +239,8 @@ class TestSuiteInteractor(
                                 defects = defects,
                             )
                         )
-                    }
+                    },
+                    deviceLookup = deviceLookup,
                 )
 
                 val flowSuccess = orchestra.runFlow(commands)
