@@ -72,6 +72,7 @@ import maestro.orchestra.TapOnPointV2Command
 import maestro.orchestra.ToggleAirplaneModeCommand
 import maestro.orchestra.TravelCommand
 import maestro.orchestra.WaitForAnimationToEndCommand
+import maestro.orchestra.OnDeviceCommand
 import maestro.orchestra.error.InvalidFlowFile
 import maestro.orchestra.error.MediaFileNotFound
 import maestro.orchestra.error.SyntaxError
@@ -141,6 +142,7 @@ data class YamlFluentCommand(
     val setAirplaneMode: YamlSetAirplaneMode? = null,
     val toggleAirplaneMode: YamlToggleAirplaneMode? = null,
     val retry: YamlRetryCommand? = null,
+    val onDevice: YamlOnDevice? = null,
     @JsonIgnore val _location: JsonLocation,
 ) {
 
@@ -476,6 +478,17 @@ data class YamlFluentCommand(
                     ToggleAirplaneModeCommand(
                         toggleAirplaneMode.label,
                         toggleAirplaneMode.optional
+                    )
+                )
+            )
+
+            onDevice != null -> listOf(
+                MaestroCommand(
+                    OnDeviceCommand(
+                        deviceName = onDevice.name,
+                        commands = onDevice.commands.flatMap { it.toCommands(flowPath, appId) },
+                        label = onDevice.label,
+                        optional = onDevice.optional,
                     )
                 )
             )
