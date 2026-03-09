@@ -160,13 +160,13 @@ class AndroidDriver(
 
         while (System.currentTimeMillis() - startTime < getStartupTimeout()) {
             runCatching {
-                dadb.open("tcp:$hostPort").close()
+                dadb.open("tcp:$DEVICE_PORT").close()
                 return
             }
             Thread.sleep(100)
         }
 
-        throw AndroidDriverTimeoutException("Maestro Android driver did not start up in time  ---  emulator [ ${emulatorName} ] & port  [ dadb.open( tcp:${hostPort} ) ]")
+        throw AndroidDriverTimeoutException("Maestro Android driver did not start up in time  ---  emulator [ ${emulatorName} ] & port  [ dadb.open( tcp:${DEVICE_PORT} ) ]")
     }
 
     override fun close() {
@@ -1201,10 +1201,22 @@ class AndroidDriver(
     }
 
     private fun install(apkFile: File) {
-        try {
-            dadb.install(apkFile)
-        } catch (installError: IOException) {
-            throw IOException("Failed to install apk " + apkFile + ": " + installError.message, installError)
+        val maxRetries = 3
+        val retryDelayMs = 5000L
+        for (attempt in 1..maxRetries) {
+            try {
+                dadb.install(apkFile)
+                return
+            } catch (installError: IOException) {
+                val message = installError.message ?: ""
+                val isRetryable = message.contains("Broken pipe") || message.contains("Can't find service")
+                if (isRetryable && attempt < maxRetries) {
+                    logger.warn("APK install attempt $attempt/$maxRetries failed (${message}), retrying in ${retryDelayMs}ms...")
+                    Thread.sleep(retryDelayMs)
+                } else {
+                    throw IOException("Failed to install apk " + apkFile + ": " + installError.message, installError)
+                }
+            }
         }
     }
 

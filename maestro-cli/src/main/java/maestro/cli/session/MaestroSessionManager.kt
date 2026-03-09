@@ -307,6 +307,15 @@ object MaestroSessionManager {
         }
     }
 
+    private fun createAdbServerDadb(instanceId: String): Dadb? {
+        return try {
+            AdbServer.listDadbs(adbServerPort = 5038)
+                .find { it.toString() == instanceId }
+        } catch (ignored: Exception) {
+            null
+        }
+    }
+
     private fun pickIOSDevice(
         deviceId: String?,
         openDriver: Boolean,
@@ -331,12 +340,14 @@ object MaestroSessionManager {
         driverHostPort: Int?,
         reinstallDriver: Boolean,
     ): Maestro {
+        val dadb = Dadb
+            .list()
+            .find { it.toString() == instanceId }
+            ?: createAdbServerDadb(instanceId)
+            ?: error("Unable to find device with id $instanceId. Available devices: ${Dadb.list().map { it.toString() }}")
+
         val driver = AndroidDriver(
-            dadb = Dadb
-                .list()
-                .find { it.toString() == instanceId }
-                ?: Dadb.discover()
-                ?: error("Unable to find device with id $instanceId"),
+            dadb = dadb,
             hostPort = driverHostPort,
             emulatorName = instanceId,
             reinstallDriver = reinstallDriver,
